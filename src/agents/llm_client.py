@@ -117,11 +117,12 @@ class GeminiClient:
                             logger.warning("Gemini rate/timeout ClientError %s (attempt %s): %s", code, attempts, exc)
                             raise _TransientRetryableError(str(exc)) from exc
                         raise LLMCallError(
-                            f"Gemini ClientError [{code}]: {getattr(exc, 'message', str(exc))}",
+                            f"Gemini ClientError [{code}] (model={model}): {getattr(exc, 'message', str(exc))}",
                             error_type=f"ClientError_{code or 'unknown'}",
                             retry_count=attempts - 1,
                             user_message=(
-                                "The AI service rejected this request (check API key, model name, or quota). "
+                                f"The AI service rejected this request for model `{model}` "
+                                "(check API key, model name, or quota). "
                                 "Your message/receipt was saved safely and logged in Failures."
                             ),
                         ) from exc

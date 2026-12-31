@@ -297,3 +297,22 @@ def test_persistent_api_failure_is_logged_and_reported_clearly(tmp_path: Path) -
     assert "Failure #" in outcome.assistant_reply
     assert len(pipeline.submissions.list_all()) == 1
     assert len(pipeline.failures.list_all()) == 1
+
+
+def test_load_settings_reads_env_changes_without_mutating_os_environ(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import src.config as config_mod
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("GEMINI_EXTRACTOR_MODEL=gemini-helium\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("GEMINI_EXTRACTOR_MODEL", raising=False)
+
+    first = config_mod.load_settings()
+    assert first.extractor_model == "gemini-helium"
+    assert "GEMINI_EXTRACTOR_MODEL" not in config_mod.os.environ
+
+    env_file.write_text("GEMINI_EXTRACTOR_MODEL=gemini-3.8-flash\n", encoding="utf-8")
+    second = config_mod.load_settings()
+    assert second.extractor_model == "gemini-3.8-flash"

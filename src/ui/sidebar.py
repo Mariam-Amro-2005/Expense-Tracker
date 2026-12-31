@@ -18,7 +18,12 @@ def render_sidebar(pipeline: ExpensePipeline) -> int:
                 "GEMINI_API_KEY is not set in `.env`. Add your key to enable AI extraction."
             )
         else:
-            st.success(f"Gemini ready ({pipeline.settings.extractor_model})")
+            st.success("Gemini API key loaded")
+            st.caption(
+                f"Orchestrator: `{pipeline.settings.orchestrator_model}`  \n"
+                f"Extractor: `{pipeline.settings.extractor_model}`  \n"
+                f"Judge: `{pipeline.settings.judge_model}`"
+            )
 
         st.divider()
         st.subheader("Active Technician")
