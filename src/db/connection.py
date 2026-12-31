@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS expenses (
     submission_id INTEGER,
     amount REAL NOT NULL CHECK (amount > 0),
     currency TEXT NOT NULL DEFAULT 'EGP',
+    amount_egp REAL NOT NULL CHECK (amount_egp > 0),
+    exchange_rate REAL NOT NULL DEFAULT 1.0 CHECK (exchange_rate > 0),
+    rate_source TEXT NOT NULL DEFAULT 'identity',
     category TEXT NOT NULL CHECK (category IN ('fuel', 'parking', 'spare_parts', 'meals', 'other')),
     description TEXT NOT NULL,
     expense_date TEXT NOT NULL,
@@ -54,6 +57,7 @@ CREATE TABLE IF NOT EXISTS review_items (
     proposed_currency TEXT NOT NULL DEFAULT 'EGP',
     proposed_category TEXT NOT NULL DEFAULT 'other' CHECK (proposed_category IN ('fuel', 'parking', 'spare_parts', 'meals', 'other')),
     proposed_description TEXT NOT NULL DEFAULT '',
+    proposed_expense_date TEXT,
     reason TEXT NOT NULL,
     clarifying_question TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'rejected')),
@@ -111,10 +115,31 @@ def db_session(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
+    """Safely add new columns to existing SQLite databases without losing data."""
+    expense_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(expenses);").fetchall()
+    }
+    if "amount_egp" not in expense_cols:
+        conn.execute("ALTER TABLE expenses ADD COLUMN amount_egp REAL;")
+        conn.execute("UPDATE expenses SET amount_egp = amount WHERE amount_egp IS NULL;")
+    if "exchange_rate" not in expense_cols:
+        conn.execute("ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1.0;")
+    if "rate_source" not in expense_cols:
+        conn.execute("ALTER TABLE expenses ADD COLUMN rate_source TEXT NOT NULL DEFAULT 'identity';")
+
+    review_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(review_items);").fetchall()
+    }
+    if "proposed_expense_date" not in review_cols:
+        conn.execute("ALTER TABLE review_items ADD COLUMN proposed_expense_date TEXT;")
+
+
 def init_database(db_path: Path) -> None:
     """Initialize all 5 normalized tables and ensure a default technician exists."""
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_existing_tables(conn)
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM employees;").fetchone()["cnt"]
         if existing == 0:
             conn.execute(

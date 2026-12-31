@@ -27,6 +27,7 @@ from src.schemas.db_schemas import (
     PipelineOutcome,
     ReviewItemRecord,
 )
+from src.services.currency_service import CurrencyService
 from src.services.storage_service import ReceiptStorageError, StorageService
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,12 @@ logger = logging.getLogger(__name__)
 class ExpensePipeline:
     """Coordinates persistence, Orchestrator -> Extractor -> Judge agents, HITL, and failure logging."""
 
-    def __init__(self, settings: Settings, llm_client: Optional[GeminiClient] = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        llm_client: Optional[GeminiClient] = None,
+        currency_service: Optional[CurrencyService] = None,
+    ) -> None:
         self.settings = settings
         init_database(settings.sqlite_db_path)
 
@@ -50,6 +56,7 @@ class ExpensePipeline:
             project_root=PROJECT_ROOT,
             max_size_mb=settings.max_receipt_size_mb,
         )
+        self.currency_service = currency_service or CurrencyService()
 
         self.llm_client = llm_client or GeminiClient(settings)
         self.orchestrator = OrchestratorAgent(self.llm_client, settings.orchestrator_model)
@@ -246,18 +253,43 @@ class ExpensePipeline:
                 )
 
             if resolution.resolved and resolution.amount is not None and resolution.amount > 0:
+                resolved_currency = (resolution.currency or target.proposed_currency or "EGP").upper()
+                conversion = self.currency_service.convert_to_egp(
+                    resolution.amount, resolved_currency
+                )
+                if conversion is None:
+                    return PipelineOutcome(
+                        submission_id=submission_id,
+                        employee_id=employee.id,
+                        employee_name=employee.name,
+                        intent=decision.intent.value,
+                        flagged_reviews=[target],
+                        assistant_reply=(
+                            f"I could not convert currency `{resolved_currency}` to EGP automatically. "
+                            f"Please clarify the currency or resolve item #{target.id} in the Review Queue."
+                        ),
+                    )
+                resolved_date = self._resolve_expense_date(target.proposed_expense_date)
                 updated_review, created_expense = self.reviews.resolve_and_create_expense(
                     review_id=target.id,
-                    amount=resolution.amount,
-                    currency=resolution.currency or target.proposed_currency or "EGP",
+                    amount=conversion.original_amount,
+                    currency=conversion.original_currency,
+                    amount_egp=conversion.amount_egp,
+                    exchange_rate=conversion.exchange_rate,
+                    rate_source=conversion.rate_source,
                     category=(
                         resolution.category.value
                         if resolution.category
                         else target.proposed_category
                     ),
                     description=resolution.description or target.proposed_description or "Confirmed expense",
-                    expense_date=date.today().isoformat(),
+                    expense_date=resolved_date,
                     resolution_note=f"Resolved in chat: {cleaned_text}",
+                )
+                egp_note = (
+                    f" (= **{created_expense.amount_egp:.2f} EGP** @ {created_expense.exchange_rate:.4f})"
+                    if created_expense.currency != "EGP"
+                    else ""
                 )
                 return PipelineOutcome(
                     submission_id=submission_id,
@@ -268,7 +300,7 @@ class ExpensePipeline:
                     resolved_reviews=[updated_review],
                     assistant_reply=(
                         f"Confirmed and saved review item #{updated_review.id}: "
-                        f"**{created_expense.amount:.2f} {created_expense.currency}** "
+                        f"**{created_expense.amount:.2f} {created_expense.currency}**{egp_note} "
                         f"({created_expense.category}) — {created_expense.description}."
                     ),
                 )
@@ -384,27 +416,52 @@ class ExpensePipeline:
         else:
             audit_by_index = {audit.item_index: audit for audit in assessment.item_audits}
             is_unassigned = employee.name.lower() == "unassigned technician"
-            today_iso = date.today().isoformat()
 
             for idx, item in enumerate(extraction.items):
+                resolved_date = self._resolve_expense_date(item.expense_date)
                 guardrail = self.judge.apply_guardrails(
                     item=item,
                     item_audit=audit_by_index.get(idx),
                     employee_is_unassigned=is_unassigned,
                 )
                 if guardrail.approved and item.amount is not None:
-                    expense = self.expenses.create(
+                    conversion = self.currency_service.convert_to_egp(
+                        item.amount, item.currency or "EGP"
+                    )
+                    if conversion is not None:
+                        expense = self.expenses.create(
+                            employee_id=employee.id,
+                            submission_id=submission_id,
+                            amount=conversion.original_amount,
+                            currency=conversion.original_currency,
+                            amount_egp=conversion.amount_egp,
+                            exchange_rate=conversion.exchange_rate,
+                            rate_source=conversion.rate_source,
+                            category=item.category.value,
+                            description=item.description,
+                            expense_date=resolved_date,
+                            receipt_path=receipt_path,
+                            confidence=guardrail.confidence,
+                        )
+                        saved_expenses.append(expense)
+                        continue
+
+                    # Currency could not be converted deterministically -> flag for human review
+                    review = self.reviews.create(
                         employee_id=employee.id,
                         submission_id=submission_id,
-                        amount=item.amount,
-                        currency=item.currency or "EGP",
-                        category=item.category.value,
-                        description=item.description,
-                        expense_date=item.expense_date or today_iso,
-                        receipt_path=receipt_path,
-                        confidence=guardrail.confidence,
+                        proposed_amount=item.amount,
+                        proposed_currency=(item.currency or "UNKNOWN").upper(),
+                        proposed_category=item.category.value,
+                        proposed_description=item.description,
+                        proposed_expense_date=resolved_date if item.expense_date else None,
+                        reason=f"Unsupported or unknown currency '{item.currency}' could not be converted to EGP.",
+                        clarifying_question=(
+                            f"Which currency was the {item.amount} paid in for '{item.description}', "
+                            "or what is the equivalent EGP amount?"
+                        ),
                     )
-                    saved_expenses.append(expense)
+                    flagged_reviews.append(review)
                 else:
                     review = self.reviews.create(
                         employee_id=employee.id,
@@ -413,6 +470,7 @@ class ExpensePipeline:
                         proposed_currency=item.currency or "EGP",
                         proposed_category=item.category.value,
                         proposed_description=item.description,
+                        proposed_expense_date=resolved_date if item.expense_date else None,
                         reason=guardrail.reason or "Flagged for human verification.",
                         clarifying_question=guardrail.clarifying_question
                         or "Please confirm the exact amount and category for this expense.",
@@ -462,6 +520,16 @@ class ExpensePipeline:
         )
 
     @staticmethod
+    def _resolve_expense_date(raw_date: Optional[str]) -> str:
+        """Use extracted YYYY-MM-DD date when valid; otherwise default to today."""
+        if raw_date:
+            try:
+                return date.fromisoformat(raw_date.strip()).isoformat()
+            except ValueError:
+                logger.warning("Invalid extracted date '%s'; falling back to today.", raw_date)
+        return date.today().isoformat()
+
+    @staticmethod
     def _compose_reply(
         saved_expenses: list[ExpenseRecord],
         flagged_reviews: list[ReviewItemRecord],
@@ -470,8 +538,13 @@ class ExpensePipeline:
         if saved_expenses:
             lines.append(f"Saved **{len(saved_expenses)}** expense(s):")
             for exp in saved_expenses:
+                egp_suffix = (
+                    f" (= **{exp.amount_egp:.2f} EGP** @ {exp.exchange_rate:.4f})"
+                    if exp.currency.upper() != "EGP"
+                    else ""
+                )
                 lines.append(
-                    f"- **{exp.amount:.2f} {exp.currency}** — `{exp.category}` — {exp.description} "
+                    f"- **{exp.amount:.2f} {exp.currency}**{egp_suffix} — `{exp.category}` — {exp.description} "
                     f"(Employee: {exp.employee_name}, Date: {exp.expense_date})"
                 )
 

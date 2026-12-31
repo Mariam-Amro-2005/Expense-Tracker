@@ -28,6 +28,10 @@ def render_review_page(pipeline: ExpensePipeline) -> None:
     if not pending:
         st.success("All flagged expenses have been reviewed!")
     else:
+        employees = pipeline.employees.list_all()
+        emp_id_to_name = {emp.id: emp.name for emp in employees}
+        emp_ids = list(emp_id_to_name.keys())
+
         for item in pending:
             title = (
                 f"Review #{item.id} — {item.employee_name} — "
@@ -48,18 +52,44 @@ def render_review_page(pipeline: ExpensePipeline) -> None:
 
                 with right:
                     with st.form(f"resolve_review_{item.id}"):
+                        default_emp_idx = emp_ids.index(item.employee_id) if item.employee_id in emp_ids else 0
+                        selected_emp_id = st.selectbox(
+                            "Assigned Technician",
+                            options=emp_ids,
+                            index=default_emp_idx,
+                            format_func=lambda eid: emp_id_to_name[eid],
+                        )
+                        new_tech_name = st.text_input(
+                            "Or assign to a new technician (optional)",
+                            placeholder="Leave blank to use selected technician above",
+                        )
+
                         amount_default = float(item.proposed_amount) if item.proposed_amount and item.proposed_amount > 0 else 0.0
                         amount = st.number_input(
-                            "Confirmed Amount",
+                            "Confirmed Amount (Original Currency)",
                             min_value=0.0,
                             value=amount_default,
                             step=5.0,
                         )
                         currency = st.text_input("Currency", value=item.proposed_currency or "EGP")
+                        manual_rate = st.number_input(
+                            "Override Exchange Rate to EGP (0 = auto-fetch live rate)",
+                            min_value=0.0,
+                            value=0.0,
+                            step=0.1,
+                            format="%.4f",
+                        )
                         cat_idx = CATEGORIES.index(item.proposed_category) if item.proposed_category in CATEGORIES else 4
                         category = st.selectbox("Category", CATEGORIES, index=cat_idx)
                         description = st.text_input("Description", value=item.proposed_description or "")
-                        exp_date = st.date_input("Expense Date", value=date.today())
+
+                        default_date = date.today()
+                        if item.proposed_expense_date:
+                            try:
+                                default_date = date.fromisoformat(item.proposed_expense_date)
+                            except ValueError:
+                                pass
+                        exp_date = st.date_input("Expense Date", value=default_date)
                         note = st.text_input("Resolution Note", value="Verified by finance/human reviewer")
 
                         b1, b2 = st.columns(2)
@@ -70,17 +100,39 @@ def render_review_page(pipeline: ExpensePipeline) -> None:
                             if amount <= 0:
                                 st.error("Amount must be greater than 0 before saving.")
                             else:
-                                pipeline.reviews.resolve_and_create_expense(
-                                    review_id=item.id,
-                                    amount=amount,
-                                    currency=currency.strip() or "EGP",
-                                    category=category,
-                                    description=description or "Confirmed expense",
-                                    expense_date=exp_date.isoformat(),
-                                    resolution_note=note,
+                                target_emp_id = selected_emp_id
+                                if new_tech_name.strip():
+                                    target_emp_id = pipeline.employees.get_or_create(new_tech_name).id
+
+                                target_currency = currency.strip().upper() or "EGP"
+                                conversion = pipeline.currency_service.convert_to_egp(
+                                    amount,
+                                    target_currency,
+                                    override_rate=manual_rate if manual_rate > 0 else None,
                                 )
-                                st.success(f"Review #{item.id} approved and saved to expenses!")
-                                st.rerun()
+                                if conversion is None:
+                                    st.error(
+                                        f"Could not convert '{target_currency}' to EGP automatically. "
+                                        "Please enter an explicit exchange rate above."
+                                    )
+                                else:
+                                    pipeline.reviews.resolve_and_create_expense(
+                                        review_id=item.id,
+                                        employee_id=target_emp_id,
+                                        amount=conversion.original_amount,
+                                        currency=conversion.original_currency,
+                                        amount_egp=conversion.amount_egp,
+                                        exchange_rate=conversion.exchange_rate,
+                                        rate_source=conversion.rate_source,
+                                        category=category,
+                                        description=description or "Confirmed expense",
+                                        expense_date=exp_date.isoformat(),
+                                        resolution_note=note,
+                                    )
+                                    st.success(
+                                        f"Review #{item.id} approved ({conversion.amount_egp:.2f} EGP)!"
+                                    )
+                                    st.rerun()
 
                         if reject_clicked:
                             pipeline.reviews.reject(item.id, resolution_note=note or "Rejected by reviewer")

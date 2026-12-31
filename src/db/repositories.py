@@ -135,24 +135,36 @@ class ExpenseRepository:
         expense_date: str,
         receipt_path: Optional[str],
         confidence: float,
+        amount_egp: Optional[float] = None,
+        exchange_rate: float = 1.0,
+        rate_source: str = "identity",
     ) -> ExpenseRecord:
         if amount <= 0:
             raise ValueError("Expense amount must be strictly positive.")
+        if exchange_rate <= 0:
+            raise ValueError("Exchange rate must be strictly positive.")
+        computed_egp = round(float(amount_egp if amount_egp is not None else amount * exchange_rate), 2)
+        if computed_egp <= 0:
+            raise ValueError("Normalized EGP amount must be strictly positive.")
         now = _now_iso()
         with db_session(self.db_path) as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO expenses (
-                    employee_id, submission_id, amount, currency, category,
-                    description, expense_date, receipt_path, confidence, created_at, updated_at
+                    employee_id, submission_id, amount, currency, amount_egp,
+                    exchange_rate, rate_source, category, description, expense_date,
+                    receipt_path, confidence, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     employee_id,
                     submission_id,
                     round(float(amount), 2),
                     currency.upper(),
+                    computed_egp,
+                    round(float(exchange_rate), 6),
+                    rate_source,
                     category,
                     description.strip(),
                     expense_date,
@@ -223,6 +235,7 @@ class ReviewRepository:
         proposed_description: str,
         reason: str,
         clarifying_question: str,
+        proposed_expense_date: Optional[str] = None,
     ) -> ReviewItemRecord:
         now = _now_iso()
         with db_session(self.db_path) as conn:
@@ -230,10 +243,10 @@ class ReviewRepository:
                 """
                 INSERT INTO review_items (
                     employee_id, submission_id, proposed_amount, proposed_currency,
-                    proposed_category, proposed_description, reason, clarifying_question,
-                    status, created_at
+                    proposed_category, proposed_description, proposed_expense_date,
+                    reason, clarifying_question, status, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?);
                 """,
                 (
                     employee_id,
@@ -242,6 +255,7 @@ class ReviewRepository:
                     proposed_currency.upper(),
                     proposed_category,
                     proposed_description.strip(),
+                    proposed_expense_date,
                     reason.strip(),
                     clarifying_question.strip(),
                     now,
@@ -302,9 +316,16 @@ class ReviewRepository:
         description: str,
         expense_date: str,
         resolution_note: str,
+        employee_id: Optional[int] = None,
+        amount_egp: Optional[float] = None,
+        exchange_rate: float = 1.0,
+        rate_source: str = "identity",
     ) -> tuple[ReviewItemRecord, ExpenseRecord]:
         if amount <= 0:
             raise ValueError("Confirmed amount must be strictly positive.")
+        if exchange_rate <= 0:
+            raise ValueError("Exchange rate must be strictly positive.")
+        computed_egp = round(float(amount_egp if amount_egp is not None else amount * exchange_rate), 2)
         now = _now_iso()
         with db_session(self.db_path) as conn:
             row = conn.execute(
@@ -321,19 +342,25 @@ class ReviewRepository:
             if row["status"] != "pending":
                 raise ValueError(f"Review item #{review_id} is already '{row['status']}'.")
 
+            target_employee_id = employee_id if employee_id is not None else row["employee_id"]
+
             exp_cursor = conn.execute(
                 """
                 INSERT INTO expenses (
-                    employee_id, submission_id, amount, currency, category,
-                    description, expense_date, receipt_path, confidence, created_at, updated_at
+                    employee_id, submission_id, amount, currency, amount_egp,
+                    exchange_rate, rate_source, category, description, expense_date,
+                    receipt_path, confidence, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1.0, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, ?, ?);
                 """,
                 (
-                    row["employee_id"],
+                    target_employee_id,
                     row["submission_id"],
                     round(float(amount), 2),
                     currency.upper(),
+                    computed_egp,
+                    round(float(exchange_rate), 6),
+                    rate_source,
                     category,
                     description.strip(),
                     expense_date,
@@ -348,12 +375,13 @@ class ReviewRepository:
                 """
                 UPDATE review_items
                 SET status = 'resolved',
+                    employee_id = ?,
                     resolved_expense_id = ?,
                     resolution_note = ?,
                     resolved_at = ?
                 WHERE id = ?;
                 """,
-                (expense_id, resolution_note.strip(), now, review_id),
+                (target_employee_id, expense_id, resolution_note.strip(), now, review_id),
             )
 
         updated_review = self.get_by_id(review_id)

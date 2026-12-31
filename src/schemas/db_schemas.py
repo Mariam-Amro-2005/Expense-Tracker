@@ -31,6 +31,9 @@ class ExpenseRecord(BaseModel):
     submission_id: Optional[int] = None
     amount: float
     currency: str
+    amount_egp: float
+    exchange_rate: float = 1.0
+    rate_source: str = "identity"
     category: str
     description: str
     expense_date: str
@@ -50,6 +53,7 @@ class ReviewItemRecord(BaseModel):
     proposed_currency: str = "EGP"
     proposed_category: str = "other"
     proposed_description: str = ""
+    proposed_expense_date: Optional[str] = None
     reason: str
     clarifying_question: str
     status: str = "pending"

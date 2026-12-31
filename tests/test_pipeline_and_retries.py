@@ -316,3 +316,58 @@ def test_load_settings_reads_env_changes_without_mutating_os_environ(
     env_file.write_text("GEMINI_EXTRACTOR_MODEL=gemini-3.8-flash\n", encoding="utf-8")
     second = config_mod.load_settings()
     assert second.extractor_model == "gemini-3.8-flash"
+
+
+def test_foreign_currency_normalization_and_explicit_expense_date(tmp_path: Path) -> None:
+    from src.services.currency_service import CurrencyService
+
+    settings = _test_settings(tmp_path)
+    fake_client = FakeQueueGeminiClient(
+        settings,
+        [
+            OrchestratorDecision(
+                intent=OrchestratorIntent.NEW_EXPENSE,
+                reasoning="Foreign currency expense with explicit date.",
+            ),
+            ExtractionResult(
+                items=[
+                    ExtractedExpenseItem(
+                        amount=15.0,
+                        currency="USD",
+                        category=ExpenseCategory.SPARE_PARTS,
+                        description="Sensor module",
+                        expense_date="2026-12-18",
+                        date_is_inferred=False,
+                        source_evidence="15 USD on 18 Dec 2026",
+                        confidence=0.95,
+                    )
+                ]
+            ),
+            JudgeAssessment(
+                overall_verdict=JudgeVerdict.APPROVE,
+                item_audits=[
+                    ItemAudit(item_index=0, verdict=JudgeVerdict.APPROVE, adjusted_confidence=0.95)
+                ],
+            ),
+        ],
+    )
+
+    currency_service = CurrencyService()
+    currency_service._rate_cache["USD"] = (50.25, "live_api")
+
+    pipeline = ExpensePipeline(settings, llm_client=fake_client, currency_service=currency_service)
+    emp = pipeline.employees.get_or_create("Nader")
+    outcome = pipeline.process_turn(
+        employee_id=emp.id,
+        user_text="Bought sensor module for 15 USD on 2026-12-18",
+    )
+
+    assert len(outcome.saved_expenses) == 1
+    saved = outcome.saved_expenses[0]
+    assert saved.amount == 15.0
+    assert saved.currency == "USD"
+    assert saved.exchange_rate == 50.25
+    assert saved.amount_egp == 753.75
+    assert saved.rate_source == "live_api"
+    assert saved.expense_date == "2026-12-18"
+    assert "753.75 EGP" in outcome.assistant_reply

@@ -24,16 +24,18 @@ def render_dashboard_page(pipeline: ExpensePipeline) -> None:
     pending_reviews = pipeline.reviews.list_by_status("pending")
     failures = pipeline.failures.list_all(only_unresolved=True)
 
-    egp_total = sum(e.amount for e in expenses if e.currency.upper() == "EGP")
-    other_currencies = sorted({e.currency for e in expenses if e.currency.upper() != "EGP"})
+    egp_total = sum(e.amount_egp for e in expenses)
+    foreign_count = sum(1 for e in expenses if e.currency.upper() != "EGP")
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Approved EGP Total", f"{egp_total:,.2f} EGP")
+    m1.metric("Approved Total (EGP)", f"{egp_total:,.2f} EGP")
     m2.metric("Saved Expenses", len(expenses))
     m3.metric("Pending Reviews", len(pending_reviews))
     m4.metric("Open Failures", len(failures))
-    if other_currencies:
-        st.caption(f"Note: Non-EGP expenses also present ({', '.join(other_currencies)}); check table for currency breakdown.")
+    if foreign_count:
+        st.caption(
+            f"Includes {foreign_count} foreign-currency expense(s) normalized to EGP for accurate totals and charts."
+        )
 
     st.divider()
 
@@ -67,12 +69,12 @@ def render_dashboard_page(pipeline: ExpensePipeline) -> None:
 
         c1, c2 = st.columns(2)
         with c1:
-            st.subheader("Spend by Category")
-            cat_summary = df.groupby("category", as_index=False)["amount"].sum().set_index("category")
+            st.subheader("Spend by Category (EGP)")
+            cat_summary = df.groupby("category", as_index=False)["amount_egp"].sum().set_index("category")
             st.bar_chart(cat_summary)
         with c2:
-            st.subheader("Spend by Technician")
-            emp_summary = df.groupby("employee_name", as_index=False)["amount"].sum().set_index("employee_name")
+            st.subheader("Spend by Technician (EGP)")
+            emp_summary = df.groupby("employee_name", as_index=False)["amount_egp"].sum().set_index("employee_name")
             st.bar_chart(emp_summary)
 
         st.subheader("Saved Expenses")
@@ -83,6 +85,9 @@ def render_dashboard_page(pipeline: ExpensePipeline) -> None:
             "category",
             "amount",
             "currency",
+            "amount_egp",
+            "exchange_rate",
+            "rate_source",
             "description",
             "confidence",
             "receipt_path",

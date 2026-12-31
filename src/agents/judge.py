@@ -22,8 +22,9 @@ Compare the raw technician input (text and/or receipt image) against the Extract
 1. Did the Extractor GUESS or hallucinate any amount not clearly visible in the text or image? If yes, set `guessed_amount_risk = True` and `verdict = 'flag_for_review'`.
 2. Did the Extractor miss any expense in a multi-expense message or on the receipt? If yes, set `missed_items_detected = True` and `overall_verdict = 're_extract'` with `feedback_for_extractor`.
 3. Is any receipt total blurry, cropped, handwritten illegibly, or ambiguous between subtotal/total/tip? Flag that item with `verdict = 'flag_for_review'` and provide a specific `clarifying_question` for the technician.
-4. Only assign `verdict = 'approve'` when the amount, currency, and description are directly supported by clear evidence in the input.
-5. Return one `ItemAudit` per item index in `ExtractionResult.items`.
+4. Did the Extractor ignore a visible date on the receipt or in the text (`expense_date` is null even though a date is clearly shown)? If yes, set `overall_verdict = 're_extract'` with `feedback_for_extractor` instructing it to extract that exact `YYYY-MM-DD` date.
+5. Only assign `verdict = 'approve'` when the amount, currency, date (if present), and description are directly supported by clear evidence in the input.
+6. Return one `ItemAudit` per item index in `ExtractionResult.items`.
 """.strip()
 
 

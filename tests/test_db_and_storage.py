@@ -131,3 +131,50 @@ def test_storage_service_saves_valid_image_and_rejects_corrupt_bytes(tmp_path: P
 
     with pytest.raises(ReceiptStorageError):
         storage.save_receipt(b"not-an-image", "bad.jpg")
+
+
+def test_review_resolution_can_reassign_technician_and_store_egp_fields(tmp_path: Path) -> None:
+    db_path = tmp_path / "test_reassign.db"
+    init_database(db_path)
+
+    emp_repo = EmployeeRepository(db_path)
+    sub_repo = SubmissionRepository(db_path)
+    rev_repo = ReviewRepository(db_path)
+
+    unassigned = emp_repo.get_or_create("Unassigned Technician")
+    actual_tech = emp_repo.get_or_create("Salma Nabil")
+    sub = sub_repo.create(employee_id=unassigned.id, raw_text="20 USD spare cable")
+    rev = rev_repo.create(
+        employee_id=unassigned.id,
+        submission_id=sub.id,
+        proposed_amount=20.0,
+        proposed_currency="USD",
+        proposed_category="spare_parts",
+        proposed_description="Spare cable",
+        proposed_expense_date="2026-12-20",
+        reason="Technician unassigned",
+        clarifying_question="Who incurred this expense?",
+    )
+
+    resolved_rev, created_exp = rev_repo.resolve_and_create_expense(
+        review_id=rev.id,
+        employee_id=actual_tech.id,
+        amount=20.0,
+        currency="USD",
+        amount_egp=1000.0,
+        exchange_rate=50.0,
+        rate_source="manual_rate",
+        category="spare_parts",
+        description="Spare cable",
+        expense_date="2026-12-20",
+        resolution_note="Assigned to Salma",
+    )
+
+    assert resolved_rev.employee_id == actual_tech.id
+    assert created_exp.employee_id == actual_tech.id
+    assert created_exp.employee_name == "Salma Nabil"
+    assert created_exp.amount == 20.0
+    assert created_exp.currency == "USD"
+    assert created_exp.amount_egp == 1000.0
+    assert created_exp.exchange_rate == 50.0
+    assert created_exp.expense_date == "2026-12-20"
